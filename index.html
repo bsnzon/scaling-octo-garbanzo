@@ -1,0 +1,211 @@
+<!doctype html><meta charset="utf-8"><title>Gecko Crawlers</title>
+<body style="margin:0;background:#000;color:#fff;font:16px sans-serif">
+<div id="msg" style="position:fixed;top:10px;left:10px">Loading…</div>
+<div style="position:fixed;top:50px;left:10px"><button id="survive">Survive</button> <button id="hunt">Be the monster</button></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {clone} from 'three/addons/utils/SkeletonUtils.js';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+const V=THREE.Vector3, msg=document.getElementById('msg');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);renderer.xr.enabled=true;document.body.append(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x020304);scene.fog=new THREE.Fog(0x020304,3,18);
+scene.add(new THREE.HemisphereLight(0x8899bb,0x221100,.7));
+const rig=new THREE.Group(),cam=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,100);
+rig.add(cam);scene.add(rig);cam.position.y=1.2;
+const load=n=>new GLTFLoader().loadAsync(n+'.glb');
+const [lab,hand,torch,bat,door,locker]=await Promise.all(['map_lab','hand','flashlight','battery','door','locker'].map(load));
+const maps=[lab,await load('map_swamp'),await load('map_cave')];let level=0,boxes=[],extras=[];
+function prop(src,x,y,z,solid){const o=src.scene.clone();o.position.set(x,y,z);scene.add(o);o.updateMatrixWorld(true);if(solid)boxes.push({b:new THREE.Box3().setFromObject(o)});return o;}
+let exit,batteries=[];const spots=[[-9,-9],[9,-9],[-13,8],[13,2],[0,-12]];
+// nudge a point sideways until it is not inside any scenery
+function free(x,z){for(let i=0;i<60;i++){const p=new V(x+Math.cos(i)*i*.1,.6,z+Math.sin(i)*i*.1);
+  if(!push(p.clone(),.5))return p;}return new V(x,.6,z);}
+let wrecked=[],debris=[];
+function restoreMap(){wrecked.forEach(w=>{w.o.visible=true;w.o.position.copy(w.p);w.o.quaternion.copy(w.q);w.o.scale.copy(w.s);});wrecked=[];debris=[];}
+function loadLevel(){restoreMap();maps.forEach(m=>scene.remove(m.scene));extras.forEach(o=>scene.remove(o));extras=[];
+  const m=maps[level].scene;scene.add(m);m.updateMatrixWorld(true);boxes=m.children.filter(o=>!o.name.startsWith('deco')).map(o=>collider(o));
+  if(level===0)for(const z of [-8,-2,6,10])extras.push(prop(locker,-17,0,z,true));
+  light();
+  exit=prop(door,0,0,level===0?-17.5:-15);extras.push(exit);}
+const hands=[0,1].map(i=>{const c=renderer.xr.getController(i);rig.add(c);const h=hand.scene.clone();h.rotation.y=Math.PI;c.add(h);
+  const s={c,anchor:null};c.addEventListener('connected',e=>{if(e.data.handedness==='right'){const t=torch.scene.clone();t.rotation.x=-Math.PI/2;t.position.y=.03;
+  const L=new THREE.SpotLight(0xfff4d6,120,26,.48,.45,1.5);L.position.set(0,.03,-.2);L.target.position.set(0,.03,-4);
+  const lens=new THREE.Mesh(new THREE.CircleGeometry(.042,20),new THREE.MeshBasicMaterial({color:0xfffbe8,side:THREE.DoubleSide,fog:false}));lens.position.set(0,.03,-.19);
+  const beam=new THREE.Mesh(new THREE.ConeGeometry(.75,3,24,1,true),new THREE.MeshBasicMaterial({color:0xfff0c0,transparent:true,opacity:.045,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide}));
+  beam.rotation.x=Math.PI/2;beam.position.set(0,.03,-1.69);c.add(t,L,L.target,lens,beam);
+  c.addEventListener('selectstart',()=>{const on=!L.visible;L.visible=beam.visible=on;lens.material.color.set(on?0xfffbe8:0x222222);});}});return s;});
+const roster=['monster_bearded_dragon','monster_crested','monster_tokay','monster_leaftail','monster_tall_one','monster_bloater','monster_maw','gecko_skinwalker','gecko_horror_corpse_unique','gecko_horror_shadow_unique','gecko_horror_bloody_unique',
+  ...['crawler','long_arm','giant','runt','periscope','drowned','ember','husk','nightmare'].map(n=>'monster_'+n)];
+const cache={};let monsters=[],bag=[],loading=0;
+async function getMonster(n){if(!cache[n]){const g=await load(n),o=g.scene;o.traverse(k=>k.frustumCulled=false);
+  const mix=new THREE.AnimationMixer(o),a={};g.animations.forEach(c=>a[c.name]=mix.clipAction(c));cache[n]={o,mix,a,skin:!!a.transform,clips:g.animations};if(a.transform)cache.clips=g.animations;}return cache[n];}
+// three per level, going through the whole list before any repeats
+async function spawnMonsters(){const ticket=++loading;monsters.forEach(m=>scene.remove(m.o));monsters=[];
+  const names=[];while(names.length<3){if(!bag.length)bag=[...roster].sort(()=>Math.random()-.5);const n=bag.pop();if(!names.includes(n))names.push(n);}
+  const got=await Promise.all(names.map(getMonster));if(ticket!==loading)return;
+  const homes=[[11,-11],[-11,11],[-11,-11]];
+  monsters=got.map((m,i)=>{const [x,z]=homes[i];m.o.position.set(x,0,z);m.o.scale.setScalar(1.6);scene.add(m.o);m.mix.stopAllAction();
+    m.cur=null;m.morph=0;m.speed=1.9+Math.random()*.6;play(m,m.skin?'normal_idle':'idle');return m;});grace=6;}
+function play(m,n){if(m.cur===n)return;m.a[m.cur]?.fadeOut(.2);const x=m.a[n];x.reset();x.setLoop(n==='transform'||n.startsWith('kill')?THREE.LoopOnce:THREE.LoopRepeat);x.clampWhenFinished=true;x.fadeIn(.2).play();m.cur=n;}
+const fade=new THREE.Mesh(new THREE.SphereGeometry(.3),new THREE.MeshBasicMaterial({color:0x300000,side:THREE.BackSide,transparent:true,opacity:0,depthTest:false,fog:false}));
+fade.renderOrder=9;cam.add(fade);
+let vel=new V(),dead=0,won=0,grace=8;
+let hunting=false,prey=[],timer=0;
+const claws=hands.map(h=>{const g=new THREE.Group(),mat=new THREE.MeshStandardMaterial({color:0x8a0000});
+  for(const x of [-.048,-.016,.016,.048]){const c=new THREE.Mesh(new THREE.ConeGeometry(.016,.14,6),mat);c.rotation.x=-Math.PI/2;c.position.set(x,-.02,-.23);g.add(c);}
+  g.visible=false;h.c.add(g);return g;});
+const cv=document.createElement('canvas');cv.width=512;cv.height=96;const tex=new THREE.CanvasTexture(cv);
+const hud=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:false,fog:false}));hud.scale.set(.5,.094,1);hud.position.set(0,.25,-1);hud.visible=false;cam.add(hud);
+let shown='';function write(t){if(t===shown)return;shown=t;const x=cv.getContext('2d');x.clearRect(0,0,512,96);x.fillStyle='#f33';x.font='bold 48px sans-serif';x.textAlign='center';x.fillText(t,256,64);tex.needsUpdate=true;}
+async function spawnPrey(){const ticket=++loading;monsters.forEach(m=>scene.remove(m.o));monsters=[];prey.forEach(p=>scene.remove(p.o));prey=[];
+  const src=await getMonster('gecko_skinwalker');if(ticket!==loading)return;scene.remove(src.o);
+  prey=[[-9,-9],[9,-9],[-11,6],[11,4],[0,-11]].map(([x,z])=>{const o=clone(src.o);o.scale.setScalar(1.1);o.position.copy(free(x,z)).setY(0);scene.add(o);
+    const mix=new THREE.AnimationMixer(o);mix.clipAction(THREE.AnimationClip.findByName(cache.clips,'normal_walk')).play();return {o,mix,turn:Math.random()*6};});}
+function hunt(dt){timer-=dt;const head=cam.getWorldPosition(new V()),grab=hands.map(h=>h.c.getWorldPosition(new V()));
+  prey=prey.filter(p=>{const q=p.o.position,d=Math.hypot(q.x-head.x,q.z-head.z);p.mix.update(dt*(d<6?2.5:1));p.turn+=(Math.random()-.5)*dt*4;
+    let a=d<6?Math.atan2(q.x-head.x,q.z-head.z)+Math.sin(p.turn)*.7:p.turn;if(Math.hypot(q.x,q.z)>14)a=Math.atan2(-q.x,-q.z);
+    const sp=(d<6?1.8:.6)*dt,next=new V(q.x+Math.sin(a)*sp,.5,q.z+Math.cos(a)*sp);if(push(next,.3))p.turn+=2;q.set(next.x,0,next.z);p.o.rotation.y=a;
+    const got=d<.6||grab.some(g=>g.distanceTo(new V(q.x,.3,q.z))<.6);if(got)scene.remove(p.o);return !got;});
+  write(prey.length+' left   '+Math.ceil(timer)+'s');
+  if(!prey.length)won=.01;else if(timer<0)dead=.01;}
+function setMode(h){hunting=h;reset();msg.textContent=h?'Monster mode: catch all 5 geckos in 2 minutes. Tap Enter VR.':'Survive: grab 5 batteries, then reach the red door. Tap Enter VR.';}
+document.getElementById('survive').onclick=()=>setMode(false);document.getElementById('hunt').onclick=()=>setMode(true);
+// a few real lights at glowing spots
+const lamps=[0,1,2,3].map(()=>{const l=new THREE.PointLight(0xffffff,6,9);scene.add(l);return l;});
+function light(){const glow=maps[level].scene.children.filter(o=>o.name.startsWith('deco_glow'));
+  lamps.forEach((l,i)=>{const o=glow[(i*7+2)%glow.length];l.position.copy(o.position);l.position.y+=level===0?-.4:.6;l.color.set([0xaaffcc,0x44ffaa,0xff8833][level]);});}
+// Frostbite shrine: tap the blue orb 5 times
+const music=new Audio('summon.m4a');let unlocked=false;
+document.addEventListener('click',()=>{if(unlocked)return;unlocked=true;music.muted=true;music.play().then(()=>{music.pause();music.muted=false;}).catch(()=>{unlocked=false;music.muted=false;});});
+const stone=new THREE.MeshStandardMaterial({color:0x334455}),ice=new THREE.MeshStandardMaterial({color:0x66ddff,emissive:0x2277aa});
+function makeShrine(kind){const g=new THREE.Group();scene.add(g);const add=(geo,m,x,y,z)=>{const o=new THREE.Mesh(geo,m);o.position.set(x,y,z);g.add(o);return o;};let orb;
+  if(kind==='frost'){add(new THREE.CylinderGeometry(.9,1.1,.25,8),stone,0,.12,0);add(new THREE.CylinderGeometry(.18,.3,.8,6),stone,0,.65,0);
+    orb=add(new THREE.IcosahedronGeometry(.18,1),ice,0,1.2,0);for(let i=0;i<6;i++){const a=i*Math.PI/3;add(new THREE.ConeGeometry(.14,1.3+(i%2)*.6,5),ice,Math.cos(a)*.75,.8,Math.sin(a)*.75);}}
+  else{const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');x.fillStyle='#ffe000';x.fillRect(0,0,128,128);x.fillStyle='#000';x.beginPath();x.arc(64,64,48,0,7);x.lineWidth=5;x.stroke();
+    x.fillRect(42,44,12,22);x.fillRect(74,44,12,22);x.beginPath();x.arc(64,66,28,.2,2.9);x.stroke();
+    add(new THREE.BoxGeometry(1.5,1.2,.25),new THREE.MeshStandardMaterial({color:0xccccbb}),0,1.4,0);add(new THREE.BoxGeometry(1.3,.95,.05),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c)}),0,1.42,.14);
+    add(new THREE.BoxGeometry(.5,.8,.4),new THREE.MeshStandardMaterial({color:0xccccbb}),0,.4,0);orb=add(new THREE.SphereGeometry(.17,12,12),new THREE.MeshStandardMaterial({color:0xffe000,emissive:0xffaa00}),0,.9,.3);}
+  return {g,orb,kind,taps:0,touching:false};}
+const shrines=[makeShrine('frost'),makeShrine('idiot')];let popups=[],popIn=0;
+let summon=null,left=0,calling=false,round=0;
+let minions=[],spawnIn=0;
+function addWings(o){if(o.wingsRef)return o.wingsRef;const mat=new THREE.MeshStandardMaterial({color:0xaeeaff,emissive:0x1a5a80,transparent:true,opacity:.75,side:THREE.DoubleSide});
+  return o.wingsRef=[-1,1].map(s=>{const g=new THREE.BufferGeometry(),p=[[0,0,0],[s*.9,.55,-.1],[s*.75,.05,-.2],[s*1.05,-.15,-.3],[s*.5,-.05,-.25],[s*.45,-.35,-.3]];
+    g.setFromPoints([0,1,2, 0,2,4, 2,3,4, 0,4,5].map(i=>new V(...p[i])));g.computeVertexNormals();const w=new THREE.Mesh(g,mat);w.position.set(0,.65,.05);w.userData.side=s;o.add(w);return w;});}
+function addMinion(src){const o=clone(src.o);o.children.filter(k=>k.userData.side).forEach(k=>o.remove(k));o.scale.setScalar(.8);
+  const a0=Math.random()*6.3,p=free(summon.o.position.x+Math.cos(a0)*3,summon.o.position.z+Math.sin(a0)*3);o.position.set(p.x,1+Math.random(),p.z);scene.add(o);
+  const mix=new THREE.AnimationMixer(o),a={};src.clips.forEach(c=>a[c.name]=mix.clipAction(c));
+  const m={o,mix,a,cur:null,flyer:true,minion:true,speed:1.5+Math.random()*.6,wait:1.5,phase:a0,wings:summon.wings.length?addWings(o):[]};play(m,'run');minions.push(m);monsters.push(m);}
+function removeMinion(m){scene.remove(m.o);minions=minions.filter(x=>x!==m);monsters=monsters.filter(x=>x!==m);}
+let flap=0;
+// fly toward the player; rise over anything in the way. Returns true on a catch.
+function fly(m,head,dt){const o=m.o.position,size=m.o.scale.x,mid=.6*size,r=Math.min(.7,.3*size);
+  flap+=dt;m.wings.forEach(w=>w.rotation.y=w.userData.side*Math.sin(flap*(m.minion?14:7))*.6);
+  if(m.minion&&hands.some(h=>h.c.getWorldPosition(new V()).distanceTo(new V(o.x,o.y+mid,o.z))<.5)){removeMinion(m);return false;}
+  if(m.wait>0){m.wait-=dt;o.y+=dt*.4;return false;}
+  const dx=head.x-o.x,dz=head.z-o.z,d=Math.hypot(dx,dz)||1;m.o.rotation.y=Math.atan2(dx,dz);
+  const goal=Math.max(0,head.y-mid+(d>5?1.5:0))+Math.sin(flap*3+(m.phase||0))*.15;
+  const step=Math.min(d,m.speed*dt),next=new V(o.x+dx/d*step,o.y+mid,o.z+dz/d*step),ahead=new V(o.x+dx/d*(r+.3),o.y+mid,o.z+dz/d*(r+.3));
+  if(push(ahead,r)||push(next.clone(),r))o.y=Math.min(12,o.y+3*dt);
+  else{o.x=next.x;o.z=next.z;const y=o.y+Math.max(-2*dt,Math.min(2*dt,goal-o.y));if(!push(new V(o.x,y+mid,o.z),r))o.y=y;}
+  const c=new V(o.x,o.y+mid,o.z);return c.distanceTo(head)<.25+.4*size&&sees(c,head);}
+const rageCv=document.createElement('canvas');rageCv.width=512;rageCv.height=64;const rageTex=new THREE.CanvasTexture(rageCv);
+const rageHud=new THREE.Sprite(new THREE.SpriteMaterial({map:rageTex,depthTest:false,fog:false}));rageHud.scale.set(.5,.0625,1);rageHud.position.set(0,.33,-1);rageHud.visible=false;cam.add(rageHud);
+let rage=0,raging=false,wreckIn=0,tinted=[],skyCol=scene.fog.color.clone();
+function drawRage(){const x=rageCv.getContext('2d');x.clearRect(0,0,512,64);x.fillStyle='#000a';x.fillRect(0,18,512,36);
+  x.fillStyle=raging?(Math.floor(performance.now()/150)%2?'#ff2200':'#ffaa00'):'#33bbff';x.fillRect(4,22,Math.min(1,rage)*504,28);
+  x.fillStyle='#fff';x.font='bold 20px sans-serif';x.textAlign='center';x.fillText(raging?'FROSTBITE IS RAGING':'RAGE',256,14);rageTex.needsUpdate=true;}
+function tint(on){if(on){summon.o.traverse(k=>{if(k.material&&k.material.emissive&&!tinted.some(t=>t.m===k.material)){tinted.push({m:k.material,e:k.material.emissive.clone(),i:k.material.emissiveIntensity});k.material.emissive.set(0xff1100);k.material.emissiveIntensity=.9;}});}
+  else{tinted.forEach(t=>{t.m.emissive.copy(t.e);t.m.emissiveIntensity=t.i;});tinted=[];}}
+function startRage(){raging=true;tint(true);music.playbackRate=1.25;summon.speed*=1.6;minions.forEach(m=>m.speed*=1.3);wreckIn=0;}
+function rageTick(dt){
+  summon.o.scale.setScalar(Math.min(5.5,summon.o.scale.x+dt*.9));scene.fog.color.lerp(new THREE.Color(0x3a0500),dt);scene.background.lerp(new THREE.Color(0x120100),dt);
+  wreckIn-=dt;if(wreckIn<=0){wreckIn=.3;const fp=summon.o.position;
+    const left=maps[level].scene.children.filter(o=>o.visible&&!o.name.startsWith('floor')).sort((a,b)=>a.position.distanceToSquared(fp)-b.position.distanceToSquared(fp)).slice(0,6);
+    const o=left[Math.floor(Math.random()*left.length)];
+    if(o){wrecked.push({o,p:o.position.clone(),q:o.quaternion.clone(),s:o.scale.clone()});boxes=boxes.filter(c=>c.obj!==o);
+      const a=Math.atan2(o.position.x-fp.x,o.position.z-fp.z);debris.push({o,v:new V(Math.sin(a)*(4+Math.random()*5),3+Math.random()*4,Math.cos(a)*(4+Math.random()*5)),w:new V(Math.random()-.5,Math.random()-.5,Math.random()-.5).multiplyScalar(6),t:0});}}}
+function debrisTick(dt){debris=debris.filter(d=>{d.t+=dt;d.v.y-=9.8*dt;d.o.position.addScaledVector(d.v,dt);d.o.rotation.x+=d.w.x*dt;d.o.rotation.y+=d.w.y*dt;d.o.rotation.z+=d.w.z*dt;
+  if(d.t>2.2){d.o.visible=false;return false;}return true;});}
+function endSummon(){raging=false;rage=0;rageHud.visible=false;if(summon)tint(false);tinted=[];music.playbackRate=1;scene.fog.color.copy(skyCol);scene.background.set(0x020304);minions.forEach(m=>{scene.remove(m.o);});monsters=monsters.filter(m=>!m.minion);minions=[];round++;music.pause();music.currentTime=0;if(summon){scene.remove(summon.o);monsters=monsters.filter(m=>m!==summon);}summon=null;calling=false;shrines.forEach(h=>{h.taps=0;h.orb.scale.setScalar(1);});popups.forEach(p=>scene.remove(p));popups=[];}
+function addPopup(head){const c=document.createElement('canvas');c.width=256;c.height=160;const x=c.getContext('2d');x.fillStyle='#d4d0c8';x.fillRect(0,0,256,160);x.fillStyle='#0a246a';x.fillRect(2,2,252,22);
+  x.fillStyle='#fff';x.font='bold 16px sans-serif';x.fillText(['Error','Warning','System','Virus!'][Math.floor(Math.random()*4)],8,19);x.fillStyle='#000';x.font='bold 24px sans-serif';x.fillText('You are an idiot!',30,80);
+  x.fillStyle='#ffe000';x.beginPath();x.arc(30,125,18,0,7);x.fill();x.fillStyle='#000';x.fillRect(23,118,4,8);x.fillRect(33,118,4,8);x.fillStyle='#aaa';x.fillRect(150,110,80,30);x.fillStyle='#000';x.font='16px sans-serif';x.fillText('OK',178,131);
+  const p=new THREE.Mesh(new THREE.PlaneGeometry(.9,.56),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c),fog:false,side:THREE.DoubleSide}));
+  const a=Math.random()*6.3,r=2+Math.random()*3;p.position.set(head.x+Math.cos(a)*r,1+Math.random()*1.8,head.z+Math.sin(a)*r);scene.add(p);popups.push(p);}
+function placeShrine(){endSummon();shrines[0].g.position.copy(free(-4,level===2?9:12)).setY(0);shrines[1].g.position.copy(free(8,level===2?8:11)).setY(0);}
+const CFG={frost:{file:'monster_frostbite',music:'summon.m4a',scale:4,speed:2.4,wings:true},idiot:{file:'monster_idiot',music:'idiot.m4a',scale:3,speed:2.8,wings:false}};
+async function callSummon(sh){calling=true;const cfg=CFG[sh.kind],mine=round,m=await getMonster(cfg.file);if(mine!==round)return;m.kind=sh.kind;
+  const p=free(shrine.position.x,shrine.position.z-8);m.o.position.set(p.x,0,p.z);m.o.scale.setScalar(cfg.scale);scene.add(m.o);m.mix.stopAllAction();m.cur=null;play(m,'idle');
+  m.speed=cfg.speed;m.wait=3;summon=m;m.flyer=true;m.wings=cfg.wings?addWings(m.o):[];spawnIn=2;rage=0;raging=false;rageHud.visible=true;left=120;monsters.push(m);music.src=cfg.music;music.currentTime=0;music.play().catch(()=>{});}
+function shrineTick(dt){const head=cam.getWorldPosition(new V());
+  if(summon&&summon.kind==='idiot'){tinted.length||tint(true);const hue=performance.now()/(raging?150:400)%1;tinted.forEach(t=>t.m.emissive.setHSL(hue,1,.5));
+    popIn-=dt;if(popIn<=0&&popups.length<26){addPopup(head);popIn=raging?.45:1.3;}popups.forEach(p=>{p.lookAt(head);p.position.y+=Math.sin(performance.now()/300+p.id)*.002;});}
+  for(const sh of shrines){const hit=hands.some(h=>h.c.getWorldPosition(new V()).distanceTo(sh.orb.getWorldPosition(new V()))<.33);
+    if(hit&&!sh.touching&&!calling){sh.taps++;sh.orb.scale.setScalar(1+sh.taps*.18);if(sh.taps===5)callSummon(sh);}
+    sh.touching=hit;sh.orb.rotation.y+=dt*(1+sh.taps);}
+  if(summon&&minions.length<4){spawnIn-=dt;if(spawnIn<=0){addMinion(summon);spawnIn=6;}}
+  if(summon){if(!raging){rage+=dt/30;if(rage>=1){rage=1;startRage();}}else rageTick(dt);drawRage();left-=dt;if(left<=0)endSummon();}}
+function reset(){loadLevel();const start=free(4,level===2?12:15);rig.position.set(start.x,0,start.z);vel.set(0,0,0);dead=0;won=0;grace=8;fade.material.opacity=0;
+  hands.forEach(h=>h.anchor=null);claws.forEach(c=>c.visible=hunting);hud.visible=hunting;timer=120;write('Hunt!');
+  shrines.forEach(h=>h.g.visible=!hunting);endSummon();if(!hunting)placeShrine();
+  if(hunting){batteries.forEach(b=>scene.remove(b));batteries=[];exit.visible=false;spawnPrey();}
+  else{prey.forEach(p=>scene.remove(p.o));prey=[];spawnMonsters();}
+  batteries.forEach(b=>scene.remove(b));batteries=spots.map(([x,z])=>{const p=free(x,z);return prop(bat,p.x,.3,p.z);});}
+// push a sphere out of every box it touches
+function collider(o){const b=new THREE.Box3().setFromObject(o),g=o.geometry;
+  if(!o.isMesh||g.attributes.position.count<=36)return {b,obj:o};
+  const a=g.attributes.position;let top=0;for(let i=0;i<a.count;i++)if(a.getY(i)>.9)top=Math.max(top,Math.hypot(a.getX(i),a.getZ(i)));
+  const rb=(b.max.x-b.min.x+b.max.z-b.min.z)/4;return {b,obj:o,round:true,x:(b.min.x+b.max.x)/2,z:(b.min.z+b.max.z)/2,rb,rt:rb*top/.5};}
+// push a sphere out of everything it touches
+function push(p,r){let hit=false;for(const c of boxes){const b=c.b;
+  if(p.x<b.min.x-r||p.x>b.max.x+r||p.y<b.min.y-r||p.y>b.max.y+r||p.z<b.min.z-r||p.z>b.max.z+r)continue;
+  if(c.round){const t=Math.min(1,Math.max(0,(p.y-b.min.y)/(b.max.y-b.min.y))),R=c.rb+(c.rt-c.rb)*t+r,dx=p.x-c.x,dz=p.z-c.z,d=Math.hypot(dx,dz);
+    if(d>=R)continue;hit=true;const up=b.max.y+r-p.y;
+    if(up<R-d)p.y+=up;else{const k=R/(d||1);p.x=c.x+(d?dx:1)*k;p.z=c.z+dz*k;}continue;}
+  hit=true;let best=1e9,ax,val;for(const k of 'xyz')for(const f of [b.min[k]-r,b.max[k]+r]){const d=Math.abs(p[k]-f);if(d<best){best=d;ax=k;val=f;}}p[ax]=val;}return hit;}
+// monsters: steer around obstacles instead of walking through them
+function walk(m,dx,dz,step){const o=m.o.position,base=Math.atan2(dx,dz),r=.25*m.o.scale.x;
+  for(const turn of [0,.6,-.6,1.2,-1.2,1.9,-1.9]){const a=base+turn*(m.side||1),x=o.x+Math.sin(a)*step,z=o.z+Math.cos(a)*step;
+    const ahead=Math.max(step,r*.6),look=new V(o.x+Math.sin(a)*ahead,.7,o.z+Math.cos(a)*ahead);
+    if(push(look,r)||push(new V(x,.7,z),r))continue;o.x=x;o.z=z;m.o.rotation.y=a;return;}
+  m.side=-(m.side||1);const p=new V(o.x,.7,o.z);if(push(p,r)){o.x=p.x;o.z=p.z;}}
+function sees(a,b){for(let i=1;i<10;i++){const p=a.clone().lerp(b,i/10);if(push(p,.02))return false;}return true;}
+function move(dt){
+  const head=cam.getWorldPosition(new V()),corr=new V();let n=0;
+  for(const h of hands){const raw=h.c.getWorldPosition(new V()),out=raw.clone(),hit=push(out,.09);
+    if(h.anchor&&raw.distanceTo(h.anchor)<.6&&(hit||raw.distanceTo(h.anchor)<.03)){corr.add(h.anchor.clone().sub(raw));n++;}
+    else if(hit){h.anchor=out;corr.add(out.clone().sub(raw));n++;}else h.anchor=null;}
+  if(n){corr.divideScalar(n);rig.position.add(corr);vel.copy(corr).divideScalar(dt).clampLength(0,6);}
+  else{vel.y-=9.8*dt;rig.position.addScaledVector(vel,dt);}
+  for(const drop of [0,.55]){const p=head.clone().add(n?corr:vel.clone().multiplyScalar(dt));p.y-=drop;const q=p.clone();
+    if(push(q,.18)){const d=q.sub(p);rig.position.add(d);if(d.y>0&&!n){vel.y=0;vel.x*=.85;vel.z*=.85;}}}
+}
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),.05);debrisTick(dt);if(rig.position.y<-6&&!dead&&!won)dead=.01;monsters.forEach(m=>m.mix.update(dt));
+  if(renderer.xr.isPresenting){
+    if(dead){music.pause();dead+=dt;fade.material.opacity=Math.min(1,Math.max(0,dead-1));if(dead>4)reset();}
+    else if(won){won+=dt;fade.material.color.set(0x88ffaa);fade.material.opacity=Math.min(1,won/2);if(won>4){fade.material.color.set(0x300000);level=(level+1)%3;reset();}}
+    else if(hunting){if(prey.length){move(dt);hunt(dt);}}
+    else if(monsters.length){move(dt);shrineTick(dt);grace-=dt;const head=cam.getWorldPosition(new V());
+      batteries=batteries.filter(b=>{b.rotation.y+=dt*2;const got=hands.some(h=>h.c.getWorldPosition(new V()).distanceTo(b.position)<.4);if(got)scene.remove(b);return !got;});
+      if(!batteries.length&&Math.hypot(head.x-exit.position.x,head.z-exit.position.z)<1.8)won=.01;
+      for(const m of [...monsters]){const dx=head.x-m.o.position.x,dz=head.z-m.o.position.z,d=Math.hypot(dx,dz);
+        if(m.flyer){if(m.wait<=0)play(m,'run');if(fly(m,head,dt)){dead=.01;play(m,'kill');break;}continue;}
+        m.o.rotation.y=Math.atan2(dx,dz);
+        if(grace>0&&m!==summon)continue;
+        if(m.wait>0){m.wait-=dt;continue;}
+        if(m.skin){ // looks normal until you get close
+          if(!m.morph&&d<6){m.morph=.01;play(m,'transform');}
+          if(!m.morph){play(m,'normal_walk');walk(m,dx,dz,.6*dt);continue;}
+          if(m.morph<2.4){m.morph+=dt;continue;}}
+        const size=m.o.scale.x;if(d<.45+.4*size&&head.y<1.6*size&&sees(new V(m.o.position.x,.8,m.o.position.z),head)){dead=.01;play(m,m.skin?'chainsaw_attack':m.a.kill_2&&Math.random()<.5?'kill_2':'kill');break;}
+        const run=d<7;play(m,m.skin?'monster_walk':run?'run':'walk');walk(m,dx,dz,m.speed*(run?1:.45)*dt);}}
+  }
+  renderer.render(scene,cam);});
+reset();document.body.append(VRButton.createButton(renderer));
+msg.textContent='Tap Enter VR. Push off the floor with your hands, grab 5 green batteries, then reach the red door.';
+</script>
